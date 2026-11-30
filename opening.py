@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta
 STATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state")
 OBS_FILE = os.path.join(STATE_DIR, "observations.jsonl")
 STATE_FILE = os.path.join(STATE_DIR, "opening_state.json")
-STATE_VERSION = 2
+STATE_VERSION = 3
 _lock = threading.Lock()
 
 DEFAULT_RULE = {
@@ -77,7 +77,7 @@ def expected_open(rule, today, months, closed_dates):
 # ---------- 상태 ----------
 def new_state():
     return {"version": STATE_VERSION, "rule": dict(DEFAULT_RULE), "history": [], "pending": None,
-            "dates": {}, "time_window": None, "lead_period": {}, "offsets": {},
+            "dates": {}, "time_window": None, "close_window": None, "lead_period": {}, "offsets": {},
             "last_obs": None, "obs_count": 0, "log": []}
 
 
@@ -152,11 +152,15 @@ def apply(state, obs):
     opened = set(obs["open_dates"])
     closed = set(obs.get("closed_dates", []))
 
-    # 사이트 이용가능일 시작 = 오늘 + N  (참고 지표)
+    # 사이트 이용가능일 시작 = 오늘 + N  (참고 지표) + 모양이 바뀌면 기록
     try:
-        start = date.fromisoformat(obs["period"].split("~")[0].strip())
-        k = str((start - today).days)
+        a, b = (date.fromisoformat(x.strip()) for x in obs["period"].split("~"))
+        k = str((a - today).days)
         state["lead_period"][k] = state["lead_period"].get(k, 0) + 1
+        shape = f"시작=오늘{(a - today).days:+d}일, 끝=오늘{(b - today).days:+d}일"
+        if state.get("period_shape") and state["period_shape"] != shape:
+            _log(state, now, f"사이트 이용가능일 설정 변경: {obs['period']} ({state['period_shape']} → {shape})")
+        state["period_shape"] = shape
     except Exception:
         pass
     for d in opened:
@@ -218,21 +222,41 @@ def track_dates(state, now, today, months, opened):
         if key[:6] in months:
             rec = state["dates"].get(key)
             if key in opened:
+                if rec and rec.get("first_open_at"):
+                    rec["last_open_at"] = now.isoformat(timespec="seconds")
                 if not rec:
                     state["dates"][key] = {"first_open_at": now.isoformat(timespec="seconds"),
                                            "status": "관측 전에 이미 열림"}
                 elif rec.get("last_closed_at") and not rec.get("first_open_at"):
-                    rec["first_open_at"] = now.isoformat(timespec="seconds")
+                    rec["first_open_at"] = rec["last_open_at"] = now.isoformat(timespec="seconds")
                     resolve_date(state, key, rec)
             elif d >= today + timedelta(days=rule["lead_min"]):
                 # 아직 열리기 전인 날짜 (이미 신청 기간이 지난 날짜는 제외)
                 rec = state["dates"].setdefault(key, {})
                 if not rec.get("first_open_at"):
                     rec["last_closed_at"] = now.isoformat(timespec="seconds")
+                elif not rec.get("closed_at"):
+                    # 규칙상 아직 신청 기간인데 열렸다가 닫힘 → 그날 몫 마감
+                    close_date(state, now, key, rec)
         d += timedelta(days=1)
     # 오래된 기록 정리
     cutoff = ymd(today - timedelta(days=40))
     state["dates"] = {k: v for k, v in state["dates"].items() if k >= cutoff}
+
+
+def close_date(state, now, key, rec):
+    lo_dt = datetime.fromisoformat(rec.get("last_open_at") or rec["first_open_at"])
+    rec["closed_at"] = now.isoformat(timespec="seconds")
+    rec["close_window"] = f"{lo_dt:%m/%d %H:%M} ~ {now:%m/%d %H:%M}"
+    _log(state, now, f"{key[4:6]}/{key[6:]} 사용분 마감 확인 ({rec['close_window']} 사이 닫힘)")
+    if lo_dt.date() != now.date():
+        return  # 하루 넘게 비어 있어 마감 시각은 못 좁힘
+    lo, hi = lo_dt.strftime("%H:%M"), now.strftime("%H:%M")
+    cw = state.get("close_window")
+    if cw and max(cw["lo"], lo) <= min(cw["hi"], hi):
+        state["close_window"] = {"lo": max(cw["lo"], lo), "hi": min(cw["hi"], hi), "n": cw["n"] + 1}
+    else:
+        state["close_window"] = {"lo": lo, "hi": hi, "n": 1}
 
 
 def resolve_date(state, key, rec):
@@ -298,6 +322,9 @@ def summary(state, now):
     return {
         "rule": {**rule, "desc": describe(rule)},
         "timeWindow": tw,
+        "closeWindow": state.get("close_window"),
+        "todayTarget": ymd(today + timedelta(days=rule["lead_max"])),
+        "todayRecord": state["dates"].get(ymd(today + timedelta(days=rule["lead_max"]))),
         "pending": state["pending"],
         "history": state["history"],
         "upcoming": upcoming,

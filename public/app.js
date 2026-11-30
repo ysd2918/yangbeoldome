@@ -82,11 +82,20 @@
     if (op.lastError) parts.push(`⚠ 관측 실패 (${op.lastError.at}): ${op.lastError.error}`);
     const lo = op.lastObs;
     if (lo && lo.at.slice(0, 10) === isoToday) {
-      parts.push(`지금 열린 날: ${lo.open_dates.length ? lo.open_dates.map(fmtYmd).join(", ") : "없음"}`);
+      const tr = op.todayRecord;
+      if (lo.open_dates.length) {
+        parts.push(`지금 열린 날: ${lo.open_dates.map(fmtYmd).join(", ")}`);
+      } else if (tr?.closed_at) {
+        parts.push(`오늘 열렸던 ${fmtYmd(op.todayTarget)} 사용분은 마감됨 (${tr.close_window} 사이 닫힘)`);
+      } else {
+        parts.push(`지금 열린 날: 없음 (${fmtYmd(op.todayTarget)} 사용분 아직 오픈 전이거나 휴관일)`);
+      }
     }
     const tm = op.upcoming.find((u) => u.openDay > isoToday);
     if (tm) parts.push(`${fmtDate(tm.openDay)} 오픈 예정: ${tm.targets.map(fmtYmd).join(", ")} 사용분`);
-    parts.push(tw ? `오픈 시각 ${tw.lo}~${tw.hi} 사이 (${tw.n}건으로 좁힘)` : "오픈 시각 관측 중");
+    parts.push(tw ? `오픈 시각 ${tw.lo}~${tw.hi} 사이 (${tw.n}건)` : "오픈 시각 관측 중");
+    const cw = op.closeWindow;
+    parts.push(cw ? `마감 시각 ${cw.lo}~${cw.hi} 사이 (${cw.n}건)` : "마감 시각 관측 중");
     $("opNote").textContent = parts.join(" · ");
 
     const li = [];
@@ -96,7 +105,7 @@
       .map((u) => `${fmtDate(u.openDay)} → ${u.targets.map(fmtYmd).join(", ")}`).join(" · ") + "</li>");
     if (op.recent.length) {
       li.push("<li><b>날짜별 오픈 확인:</b><ul>" + op.recent.map((x) =>
-        `<li>${fmtYmd(x.date)} 사용분 — ${x.status || ""}${x.window ? ` <span class="muted">(${x.window} 사이 열림)</span>` : ""}</li>`).join("") + "</ul></li>");
+        `<li>${fmtYmd(x.date)} 사용분 — ${x.status || ""}${x.window ? ` <span class="muted">(${x.window} 사이 열림${x.close_window ? `, ${x.close_window} 사이 닫힘` : ""})</span>` : ""}</li>`).join("") + "</ul></li>");
     }
     op.history.forEach((h) => li.push(`<li class="muted">폐기된 규칙: ${h.desc} (${fmtAt(h.retired_at)})</li>`));
     if (op.log.length) li.push("<li><b>기록:</b><ul>" + op.log.map((l) => `<li class="muted">${l}</li>`).join("") + "</ul></li>");
