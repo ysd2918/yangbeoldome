@@ -62,55 +62,48 @@
 
   // 사용일(YYYYMMDD) → 규칙상 온라인 오픈일(YYYYMMDD)
   function openDayOf(ymd) {
-    const r = state.opening?.rule;
-    if (!r) return null;
-    const d = new Date(+ymd.slice(0, 4), +ymd.slice(4, 6) - 1, +ymd.slice(6) - r.lead_max);
-    return ymdOf(d);
+    return state.opening?.openDays?.[ymd] || null;
   }
+  const fmtRange = (a, b) => a === b ? fmtYmd(a) : `${fmtYmd(a)} ~ ${fmtYmd(b)}`;
 
   function renderOpening() {
     const op = state.opening, box = $("opening");
     if (!op) { box.hidden = true; return; }
     box.hidden = false;
-    const r = op.rule, tw = op.timeWindow;
+    const r = op.rule;
     $("opTitle").textContent = `온라인 예약 규칙: ${r.desc}`;
     const b = $("opBadge");
-    b.textContent = r.status === "확정" ? `확정 · 적중 ${r.hits}회` : `${r.status} · 적중 ${r.hits}/${r.checks}`;
-    b.className = "op-badge " + (r.status === "확정" ? "ok" : r.status.startsWith("학습") ? "wide" : "wait");
+    b.textContent = `${r.status} · ${r.hits}/${r.checks}일 적중`;
+    b.className = "op-badge " + ({ "확정": "ok", "유력": "wait", "부분 일치": "wide" }[r.status] || "");
 
     const parts = [];
     if (op.lastError) parts.push(`⚠ 관측 실패 (${op.lastError.at}): ${op.lastError.error}`);
-    const lo = op.lastObs;
-    if (lo && lo.at.slice(0, 10) === isoToday) {
-      const tr = op.todayRecord;
-      if (lo.open_dates.length) {
-        parts.push(`지금 열린 날: ${lo.open_dates.map(fmtYmd).join(", ")}`);
-      } else if (tr?.closed_at) {
-        parts.push(`오늘 열렸던 ${fmtYmd(op.todayTarget)} 사용분은 마감됨 (${tr.close_window} 사이 닫힘)`);
-      } else {
-        parts.push(`지금 열린 날: 없음 (${fmtYmd(op.todayTarget)} 사용분 아직 오픈 전이거나 휴관일)`);
-      }
+    const w = op.todayWindow;
+    parts.push(`오늘 신청 가능(규칙): ${fmtRange(w.from, w.to)}`);
+    if (op.openNow) {
+      parts.push(op.openNow.length
+        ? `지금 실제로 열린 날 ${op.openNow.length}일 (꽉 찬 날은 닫혀 보임)`
+        : "지금은 전부 닫혀 있음 (오픈 전 · 월말 처리 · 점검 중일 수 있음)");
     }
-    const tm = op.upcoming.find((u) => u.openDay > isoToday);
-    if (tm) parts.push(`${fmtDate(tm.openDay)} 오픈 예정: ${tm.targets.map(fmtYmd).join(", ")} 사용분`);
-    parts.push(tw ? `오픈 시각 ${tw.lo}~${tw.hi} 사이 (${tw.n}건)` : "오픈 시각 관측 중");
-    const cw = op.closeWindow;
-    parts.push(cw ? `마감 시각 ${cw.lo}~${cw.hi} 사이 (${cw.n}건)` : "마감 시각 관측 중");
+    const next = op.upcoming.find((u) => u.openDay > isoToday);
+    if (next) parts.push(`${fmtDate(next.openDay)}에 ${fmtRange(next.from, next.to)} 새로 열림 예정`);
     $("opNote").textContent = parts.join(" · ");
 
     const li = [];
-    li.push(`<li><b>근거:</b> ${r.source}<br><span class="muted">관측할 때마다 실제 열린 날짜와 비교해서 서로 다른 2일 이상, 3회 적중하면 확정합니다. 같은 불일치가 2번 연속 나오면 새 규칙으로 바꿉니다.</span></li>`);
-    if (op.pending) li.push(`<li><b>새 규칙 후보:</b> 사용일 ${op.pending.lead_max}일 전 ~ ${op.pending.lead_min}일 전 (연속 ${op.pending.count}회 관측)</li>`);
-    li.push("<li><b>앞으로 오픈 예정:</b> " + op.upcoming.filter((u) => u.openDay >= isoToday)
-      .map((u) => `${fmtDate(u.openDay)} → ${u.targets.map(fmtYmd).join(", ")}`).join(" · ") + "</li>");
-    if (op.recent.length) {
-      li.push("<li><b>날짜별 오픈 확인:</b><ul>" + op.recent.map((x) =>
-        `<li>${fmtYmd(x.date)} 사용분 — ${x.status || ""}${x.window ? ` <span class="muted">(${x.window} 사이 열림${x.close_window ? `, ${x.close_window} 사이 닫힘` : ""})</span>` : ""}</li>`).join("") + "</ul></li>");
-    }
-    op.history.forEach((h) => li.push(`<li class="muted">폐기된 규칙: ${h.desc} (${fmtAt(h.retired_at)})</li>`));
-    if (op.log.length) li.push("<li><b>기록:</b><ul>" + op.log.map((l) => `<li class="muted">${l}</li>`).join("") + "</ul></li>");
-    li.push(`<li class="muted">관측 ${op.obsCount}회 · 마지막 확인 ${fmtAt(lo?.at)}` +
-      (lo?.period ? ` · 사이트 이용가능일 ${lo.period}` : "") + " · 서버가 켜져 있으면 30분마다 확인</li>");
+    li.push("<li><b>후보 규칙 점수</b> <span class=\"muted\">(하루 1번 판정, 최근 5일 기준으로 가장 잘 맞는 규칙을 사용 · 3일 이상 맞고 최근 불일치 없으면 확정)</span><ul>" +
+      op.candidates.map((c) => `<li>${c.key === r.key ? "▶ " : ""}${c.desc} — ${c.hits}/${c.checks}일 적중` +
+        (c.recentMiss ? ` <span class="muted">(최근 불일치 ${c.recentMiss}일)</span>` : "") + "</li>").join("") + "</ul></li>");
+    li.push("<li><b>앞으로 열릴 날짜:</b> " + op.upcoming.filter((u) => u.openDay > isoToday)
+      .map((u) => `${fmtDate(u.openDay)} → ${fmtRange(u.from, u.to)}`).join(" · ") + "</li>");
+    const tw = op.timeWindows || {};
+    const tparts = [];
+    if (tw.day) tparts.push(`하루씩 열릴 때 ${tw.day.lo}~${tw.day.hi} 사이 (${tw.day.n}건)`);
+    if (tw.month) tparts.push(`한 달치 열릴 때 ${tw.month.lo}~${tw.month.hi} 사이 (${tw.month.n}건)`);
+    if (op.closeWindow) tparts.push(`전부 닫힌 시각 ${op.closeWindow.lo}~${op.closeWindow.hi} 사이 (${op.closeWindow.n}건)`);
+    if (tparts.length) li.push(`<li><b>시각:</b> ${tparts.join(" · ")}</li>`);
+    if (op.log.length) li.push("<li><b>기록:</b><ul>" + op.log.slice().reverse().map((l) => `<li class="muted">${l}</li>`).join("") + "</ul></li>");
+    li.push(`<li class="muted">관측 ${op.obsCount}회 · 마지막 확인 ${fmtAt(op.lastObs?.at)}` +
+      (op.lastObs?.period ? ` · 사이트 이용가능일 ${op.lastObs.period}` : "") + " · 앱이 켜져 있으면 30분마다 12개 코트 확인</li>");
     $("opRules").innerHTML = li.join("");
   }
 

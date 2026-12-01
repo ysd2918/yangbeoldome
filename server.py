@@ -246,8 +246,7 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as e:
                 return self.send_json(502, {"error": f"예약 사이트 조회 실패: {e}"})
         if u.path == "/api/opening":
-            with opening._lock:
-                state = opening.load_state()
+            state = opening.load_state()
             sm = opening.summary(state, datetime.now(KST).replace(tzinfo=None))
             sm["lastError"] = LAST_OBS_ERROR if LAST_OBS_ERROR["error"] else None
             return self.send_json(200, sm)
@@ -269,7 +268,8 @@ def month_list(n=2):
 
 def observe_once():
     now = datetime.now(KST).replace(tzinfo=None)
-    return opening.observe(fetch_json, COMPANY, PART, OPEN_DAY_STATES, now)
+    courts = [c["cd"] for c in get_courts()]
+    return opening.observe(fetch_json, COMPANY, PART, OPEN_DAY_STATES, now, courts)
 
 
 LAST_OBS_ERROR = {"error": None, "at": None}
@@ -293,18 +293,25 @@ def observer_loop():
 def print_opening(state):
     sm = opening.summary(state, datetime.now(KST).replace(tzinfo=None))
     r = sm["rule"]
-    print(f"현재 규칙: {r['desc']} [{r['status']}] 적중 {r['hits']}/{r['checks']} — {r['source']}")
-    tw = sm["timeWindow"]
-    if tw:
-        print(f"오픈 시각: {tw['lo']}~{tw['hi']} 사이 ({tw['n']}건으로 좁힘)")
-    for u in sm["upcoming"]:
-        print(f"  {u['openDay']} 오픈 예정 → 사용일 {', '.join(t[4:6] + '/' + t[6:] for t in u['targets'])}")
-    lo = sm["lastObs"]
-    if lo:
-        print(f"지금 열린 날짜: {lo['open_dates'] or '없음'} · 사이트 이용가능일 {lo['period']}")
-    for line in sm["log"]:
+    fmt = lambda k: f"{int(k[4:6])}/{int(k[6:])}"
+    print(f"현재 규칙: {r['desc']} [{r['status']}] 적중 {r['hits']}/{r['checks']} ({r['days']}일)")
+    for c in sm["candidates"]:
+        print(f"  후보 {c['desc']}: 적중 {c['hits']}/{c['checks']}, 최근 불일치 {c['recentMiss']}")
+    w = sm["todayWindow"]
+    print(f"오늘 신청 가능 범위(규칙): {fmt(w['from'])} ~ {fmt(w['to'])}")
+    if sm["openNow"] is not None:
+        print(f"지금 실제로 열린 날짜: {', '.join(fmt(x) for x in sm['openNow']) or '없음'}")
+    for u in sm["upcoming"][1:]:
+        print(f"  {u['openDay']} 새로 열림 예정: {fmt(u['from'])}" + (f"~{fmt(u['to'])}" if u['count'] > 1 else ""))
+    for k, v in sm["timeWindows"].items():
+        if v:
+            print(f"오픈 시각({'하루씩' if k == 'day' else '한 달치'}): {v['lo']}~{v['hi']} 사이 ({v['n']}건)")
+    if sm["closeWindow"]:
+        c = sm["closeWindow"]
+        print(f"전체 닫힘 시각: {c['lo']}~{c['hi']} 사이 ({c['n']}건)")
+    for line in sm["log"][-6:]:
         print("  기록:", line)
-    print(f"관측 {sm['obsCount']}회, 마지막: {lo['at'] if lo else '-'}")
+    print(f"관측 {sm['obsCount']}회, 마지막: {sm['lastObs']['at'] if sm['lastObs'] else '-'}")
 
 
 def dump():
